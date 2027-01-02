@@ -74,6 +74,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IntegrationConfigEntry) 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await page.async_show(hass, entry)
     kept.async_start()
+    entry.runtime_data.energy.async_start()
     return True
 
 

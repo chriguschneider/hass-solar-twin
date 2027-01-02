@@ -96,3 +96,9 @@ with it the location. Only the number of days is in there.
 The file also holds house, grid, battery and money of every day, under a key of
 its own, and the budget with 60 panels is 600 KB. The format of the days stays as
 it was. Decided by: ADR-0015.
+
+## Amendment 2027-01-02 (#181)
+
+The file also holds, under the key `compare`, what the suggestion for the battery
+would have brought on every day. The budget stays 600 KB. Decided by: ADR-0016,
+which describes the format.

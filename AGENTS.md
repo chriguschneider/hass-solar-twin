@@ -167,6 +167,8 @@ custom_components/bright_side/
 │   ├── reserve.py       # what the next hours do to the battery, what is left over
 │   ├── money.py         # cost, earned, saved, and when the plant is paid off
 │   ├── suggest.py       # when keeping, selling or charging the battery is worth more (ADR-0016)
+│   ├── tariff.py        # the coming prices a price sensor carries (ADR-0016)
+│   ├── compare.py       # what the suggestion of a day would have brought (ADR-0016)
 │   ├── energy_days.py   # house, grid, battery and money of every day, as kept
 │   └── plant.py         # puts it all together: Plant.evaluate()
 ├── sources/             # weather sources (ADR-0005)

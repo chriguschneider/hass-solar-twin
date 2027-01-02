@@ -143,7 +143,7 @@ def act(battery: Battery, coming: Coming, charge: float, action: Action) -> Move
     return Moved(charge + moved, moved, max(-rest, 0.0), max(rest, 0.0))
 
 
-class _Worth:
+class Worth:
     """What the hours and the charge left are worth."""
 
     def __init__(self, battery: Battery, hours: Sequence[Priced]) -> None:
@@ -215,7 +215,7 @@ def _amount(mode: str, moved: float, alone: float) -> float:
     return 0.0
 
 
-def _search(worth: _Worth) -> list[list[Action]]:
+def _search(worth: Worth) -> list[list[Action]]:
     """The best plans with at most ``MOST_STRETCHES``, over steps of the charge.
 
     One without charging from the grid and one without selling: no plan has both.
@@ -266,7 +266,7 @@ def _search(worth: _Worth) -> list[list[Action]]:
 
 
 def _best(
-    worth: _Worth,
+    worth: Worth,
     every: list[list[list[list[tuple[float, int, float]]]]],
     levels: list[float],
     place: Callable[[float], tuple[int, float]],
@@ -351,7 +351,7 @@ def _stretches(plan: Sequence[Action]) -> list[range]:
     return found
 
 
-def _tidy(worth: _Worth, plan: list[Action]) -> list[Action]:
+def _tidy(worth: Worth, plan: list[Action]) -> list[Action]:
     """Take out what changes nothing or brings next to nothing."""
     changed = True
     while changed:
@@ -381,7 +381,7 @@ def suggest(battery: Battery, hours: Sequence[Priced]) -> Suggestion | None:
     """What is worth doing in these hours, None when by itself is as good."""
     if not hours or battery.capacity <= min(battery.reserve, battery.charge):
         return None
-    worth = _Worth(battery, hours)
+    worth = Worth(battery, hours)
     nothing = [(SELF, 0.0)] * len(hours)
     alone = worth.of(nothing)[0]
     # Never both: a contract to feed in often pays for the own sun only, so

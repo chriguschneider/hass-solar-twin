@@ -628,13 +628,15 @@ async def test_today_ends_with_the_hour_that_runs(
         query.assert_not_called()
 
 
-def sunny(entry: MockConfigEntry, watts: float = 4000) -> None:
+def sunny(entry: MockConfigEntry, watts: float = 4000, today: date = TODAY) -> None:
     """A forecast of ``watts`` from 9 to 17 for today and tomorrow."""
     curves = []
-    for day in (TODAY, TODAY + ONE_DAY):
+    for day in (today, today + ONE_DAY):
         start = midnight(day).astimezone(UTC)
         curve = {}
-        for n in range(96):
+        # 92 or 100 quarters where the clocks change.
+        quarters = (midnight(day + ONE_DAY) - start) // timedelta(minutes=15)
+        for n in range(quarters):
             at = start + n * timedelta(minutes=15)
             lit = 9 <= dt_util.as_local(at).hour < 17
             curve[at] = {"roof": watts * lit}
@@ -949,6 +951,184 @@ async def test_what_is_missing_for_a_suggestion(
 ) -> None:
     result = await suggesting(hass, config_entry, battery_mode="suggest", **options)
     assert result["suggestion"]["missing"] == missing
+
+
+# --- What the suggestion of a day would have brought ---------------------------
+
+SELLING = SIGNED | {
+    "house_power_entity": HOUSE,
+    "battery_mode": "suggest",
+    "buy_price": 0.2,
+    "sell_price": 0.9,
+}
+
+
+async def held_at_night(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    day: date = TODAY,
+) -> None:
+    """Ten past midnight of ``day``, with all a suggestion needs."""
+    freezer.move_to(midnight(day) + timedelta(minutes=10))
+    start, end = midnight(day - 36 * ONE_DAY), midnight(day)
+    record(hass, HOUSE, start, end, 500, fine=False)
+    record(hass, BATTERY, start, end, by_day(2000), fine=False)
+    await set_up(hass, entry, SELLING)
+    sunny(entry, today=day)
+    state(hass, SOC, 100, "%")
+    for sensor, watts in ((HOUSE, 500), (BATTERY, 0), (METER, 0)):
+        state(hass, sensor, watts)
+    await entry.runtime_data.energy.async_hold_suggestion()
+
+
+async def the_night_after(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    day: date = TODAY,
+    **courses: Course,
+) -> dict[str, Any]:
+    """Record ``day``, let it be over, and ask what came of it."""
+    start, end = midnight(day) - HOUR, midnight(day + ONE_DAY)
+    freezer.move_to(end + timedelta(minutes=31))
+    panels(hass, start, end)
+    charge = lambda at: 50 if at.date() == day and at.hour == 23 else 100  # noqa: E731
+    given = {HOUSE: 500, BATTERY: 0, METER: 100, SOC: charge} | courses
+    for sensor, course in given.items():
+        unit = "%" if sensor == SOC else "W"
+        record(hass, sensor, start, end, course, unit=unit)
+    await async_wait_recording_done(hass)
+    await entry.runtime_data.energy.async_read_recent()
+    result = await entry.runtime_data.energy.async_answer(day, day)
+    return json.loads(json.dumps(result))
+
+
+@pytest.mark.parametrize(
+    ("day", "length"),
+    [(TODAY, 24), (date(2026, 3, 29), 23), (date(2026, 10, 25), 25)],
+)
+async def test_a_day_is_held_and_compared(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    day: date,
+    length: int,
+) -> None:
+    events = async_capture_events(hass, EVENT_CALL_SERVICE)
+    await held_at_night(hass, config_entry, freezer, day)
+    held = config_entry.runtime_data.history.compared.held(day.isoformat())
+    assert len(held.plan) == length
+    assert any(action != "self" for action, _ in held.plan)
+
+    # A restart keeps what was said, and does not say it anew.
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert config_entry.runtime_data.history.compared.held(day.isoformat()) == held
+
+    result = await the_night_after(hass, config_entry, freezer, day)
+    (found,) = result["compared"]
+    assert found["day"] == day.isoformat()
+    # Kept from 17 to 24 to be sold tomorrow: 3.5 kWh are bought at 0.2, and
+    # what stays in the battery counts at 0.18 on the day itself.
+    if day == TODAY:
+        assert found["gain"] == round(3.5 * (0.18 - 0.2), 2)
+    assert found["gain"] != 0
+    assert found["gain"] == pytest.approx(
+        found["suggested"]["worth"] - found["alone"]["worth"], abs=0.011
+    )
+    # Really: 100 W bought all day at 0.2, and 4 kWh above the reserve at 0.18.
+    assert found["actual"] == {
+        "worth": round(4 * 0.18 - length * 0.1 * 0.2, 2),
+        "imported": None,
+        "exported": None,
+    }
+    # The next day may be watched by now, this one no longer.
+    assert day.isoformat() not in config_entry.runtime_data.history.compared.waiting()
+    assert not events
+
+
+async def test_a_day_with_a_gap_is_counted_as_not_compared(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    await held_at_night(hass, config_entry, freezer)
+    gap = lambda at: None if (at.hour, at.minute) == (13, 5) else 100  # noqa: E731
+    result = await the_night_after(hass, config_entry, freezer, **{METER: gap})
+    assert result["compared"] == [{"day": TODAY.isoformat(), "gain": None}]
+
+
+async def test_changed_settings_are_not_compared(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    await held_at_night(hass, config_entry, freezer)
+    options = {**config_entry.options, "energy": SELLING | {"sell_price": 0.5}}
+    hass.config_entries.async_update_entry(config_entry, options=options)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    result = await the_night_after(hass, config_entry, freezer)
+    assert result["compared"] == [{"day": TODAY.isoformat(), "gain": None}]
+
+
+async def test_only_the_first_hour_of_a_day_holds(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    await suggesting(hass, config_entry, battery_mode="suggest", sell_price=0.9)
+    history = config_entry.runtime_data.history
+    energy = config_entry.runtime_data.energy
+    # A start in the middle of the first day counts for nothing.
+    await energy.async_hold_suggestion()
+    assert not history.compared
+    freezer.move_to(midnight(TODAY + ONE_DAY) + timedelta(minutes=4))
+    await energy.async_hold_suggestion()
+    assert not history.compared
+    # Without a forecast for the day after there is no suggestion: watched only.
+    freezer.move_to(midnight(TODAY + ONE_DAY) + timedelta(minutes=5))
+    await energy.async_hold_suggestion()
+    day = (TODAY + ONE_DAY).isoformat()
+    assert history.compared.waiting() == [day]
+    assert history.compared.held(day) is None
+    # One that comes after one o'clock is too late.
+    sunny(config_entry, today=TODAY + ONE_DAY)
+    state(hass, SOC, 100, "%")
+    freezer.move_to(midnight(TODAY + ONE_DAY) + HOUR)
+    await energy.async_hold_suggestion()
+    assert history.compared.held(day) is None
+
+
+async def test_show_holds_nothing(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    result = await suggesting(hass, config_entry)
+    freezer.move_to(midnight(TODAY + ONE_DAY) + timedelta(minutes=10))
+    await config_entry.runtime_data.energy.async_hold_suggestion()
+    assert not config_entry.runtime_data.history.compared
+    assert "compared" not in result
+
+
+async def test_a_comparison_tells_nothing_private(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.DEBUG, logger="custom_components.bright_side"):
+        await held_at_night(hass, config_entry, freezer)
+        result = await the_night_after(hass, config_entry, freezer)
+    diagnostics = await async_get_config_entry_diagnostics(hass, config_entry)
+    told = "\n".join(
+        r.getMessage() for r in caplog.records if r.name.startswith("custom_components")
+    )
+    found = result["compared"][0]
+    for text in (json.dumps(diagnostics, default=str), told):
+        for secret in ("compare", "waiting", str(found["suggested"]["worth"])):
+            assert secret not in text
 
 
 # --- Older days, with a fetch of the past -------------------------------------

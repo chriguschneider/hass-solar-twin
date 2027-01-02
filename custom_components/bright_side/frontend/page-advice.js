@@ -4,6 +4,7 @@
 
 import { clockIn } from './format.js';
 import { dateIn } from './page-day.js';
+import { comparedOf } from './page-energy-model.js';
 import { moneyOf, sentences } from './page-energy.js';
 import { html } from './picture.js';
 
@@ -48,6 +49,31 @@ export function adviceOf(page, answer, time = Date.now()) {
   }));
   const brings = words(what.length > 1 ? 'adviceBringsBoth' : 'adviceBrings', { value: moneyOf(page, answer.currency, advice.gain) });
   return { said: sentences(...what, brings), note, suggests: true };
+}
+
+// From fewer days nothing is said about how the suggestion did.
+const COMPARED_DAYS = 5;
+
+/**
+ * How following the suggestion would have done over `dates`, in one or two
+ * sentences, with the days that could not be compared behind them. Null in the
+ * mode "show".
+ */
+export function comparedNote(page, answer, dates) {
+  const { words, number } = page;
+  if (!answer?.compared) return null;
+  const { days, more, less, total, lacking } = comparedOf(dates, answer.compared);
+  const said = [];
+  if (days < COMPARED_DAYS) said.push(words('comparedFew', { count: number(days), needed: number(COMPARED_DAYS) }));
+  else {
+    said.push(words('comparedBoth', { more: number(more), less: number(less), count: number(days) }));
+    // Less than a hundredth of the currency is no amount to name.
+    const same = Math.abs(total) < 0.005;
+    said.push(same ? words('comparedSame')
+      : words(total > 0 ? 'comparedMore' : 'comparedLess', { value: moneyOf(page, answer.currency, Math.abs(total)) }));
+  }
+  if (lacking) said.push(words('comparedLacking', { count: number(lacking) }));
+  return said.join(' ');
 }
 
 /** The suggestion under the chart of the battery. */

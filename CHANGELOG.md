@@ -12,6 +12,11 @@ release notes.
 ### Added
 
 - You can now put single boxes of *Today* on your own dashboard: power right now, consumption, where the power comes from, battery, facades, money or the course of the day. Pick *Bright Side tile* in the card picker. With the page in the sidebar, a tap takes you to the matching tab.
+- **See whether the battery suggestion would have paid.** With *Suggest what to do*, every day is calculated once more when it is over, with what was really used, produced and paid. By week, month and year *Energy* says under the battery on how many days following the suggestion would have brought more, on how many less, and how much in all, also when that is less. It starts with the day after the update and speaks from 5 compared days on. Nothing is switched.
+
+### Changed
+
+- The note under the money that not every day is known reads right for one day too.
 
 ## [v0.1.0-beta.6] — 2027-01-02
 

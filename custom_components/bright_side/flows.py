@@ -327,6 +327,8 @@ class Hour:
     money: Money
     # A sensor for both ways counted with the mean of the whole hour.
     rough: bool = False
+    # Parts with a sensor that lacks some of the five minutes of the hour.
+    lacking: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -458,6 +460,13 @@ def read_hours(hass: HomeAssistant, ask: Question) -> list[Hour]:
             and hour in hourly.get(way.one, {})
         )
 
+    def lacking(hour: float) -> frozenset[str]:
+        return frozenset(
+            part
+            for part, ids in sensors.parts.items()
+            if any(len(parts.get(e, {}).get(hour, ())) < _SLOTS for e in ids)
+        )
+
     def sun_in(start: datetime, hour: float) -> float | None:
         known = [
             mean for entity in ask.panels if (mean := mean_of(entity, hour)) is not None
@@ -500,6 +509,7 @@ def read_hours(hass: HomeAssistant, ask: Question) -> list[Hour]:
                 sell=sold,
                 money=money(values, bought, sold),
                 rough=netted(sensors.grid, hour) or netted(sensors.battery, hour),
+                lacking=lacking(hour),
             )
         )
         start += _HOUR

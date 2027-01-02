@@ -246,6 +246,15 @@ come it takes the prices your sensor names ([below](#prices-known-ahead)), and
 only where there is none the usual one at that hour in the last 7 days; the line
 under the suggestion says which. It is a suggestion: nothing is switched.
 
+**Would it have paid?** The suggestion that holds shortly after midnight is kept.
+When the day is over, it is calculated with what was really used, produced and
+paid, beside what the battery does by itself. By week, month and year *Energy*
+says under the battery on how many days following it would have brought more and
+on how many less, and how much in all, from 5 compared days on. A day with a gap
+in a sensor or a price, or without a suggestion by 01:00, is not compared and
+counted as such. It needs sensors for house and grid and their statistics of five
+minutes, and Home Assistant running after midnight.
+
 #### Prices known ahead
 
 Many price sensors carry the coming hours in their attributes. Bright Side reads

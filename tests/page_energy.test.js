@@ -2,6 +2,7 @@
 // boxes there are for which sensors, and when the tab is there at all.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrightSidePage, placeOf } from '../custom_components/bright_side/frontend/bright-side-page.js';
+import { comparedNote } from '../custom_components/bright_side/frontend/page-advice.js';
 import { EnergyTab } from '../custom_components/bright_side/frontend/page-energy.js';
 import {
   againstUsual, dayHours, disagreed, disagrees, hasEnergy, hintOf, lasts, paidState, partsOf, shareOf, takesLong, wholeDay,
@@ -454,6 +455,51 @@ describe('the suggestion on the tab Energy', () => {
     expect(said).toContain('Sell about 3');
     expect(said).toContain('switches nothing');
     expect(said).not.toContain(words('quipAlive'));
+  });
+});
+
+describe('how the suggestion did', () => {
+  const SUGGESTING = { ...FULL, battery_mode: 'suggest' };
+  const dates = ['2026-06-08', '2026-06-09', '2026-06-10', '2026-06-11', '2026-06-12'];
+  const of = (...gains) => gains.map((gain, i) => ({ day: dates[i], gain }));
+  const page = { words, number: (v) => String(v), hass: { locale: { language: 'en' } } };
+  const said = (compared, language = 'en') => comparedNote(
+    { ...page, words: pageTextFor(language), hass: { locale: { language } } }, { compared, currency: 'CHF' }, dates);
+
+  it('counts the days from the fifth one on, and before that how many there are', () => {
+    expect(said(of())).toBe('Compared days so far: 0 of 5.');
+    expect(said(of(1, -1, 0, 2))).toBe('Compared days so far: 4 of 5.');
+    expect(said(of(null, 1))).toBe('Compared days so far: 1 of 5. Days that could not be compared: 1.');
+  });
+
+  it('says it when the suggestion wins, loses and does not matter', () => {
+    const start = 'Following the suggestion would have brought more on';
+    expect(said(of(0.8, 0.5, -0.1, 0, 0))).toBe(`${start} 2 and less on 1 of 5 compared days. In all about CHF\u00a01.20 more.`);
+    expect(said(of(-0.59, -0.5, 0.09, 0, 0))).toBe(`${start} 1 and less on 2 of 5 compared days. In all about CHF\u00a01.00 less.`);
+    expect(said(of(0, 0, 0, 0, 0))).toBe(`${start} 0 and less on 0 of 5 compared days. In all about the same.`);
+    expect(said(of(0.5, -0.5, 0, 0, 0))).toContain('about the same');
+  });
+
+  it('says it in German', () => {
+    expect(said(of(1, -2, 0, 0, 0), 'de'))
+      .toMatch(/^Mit dem Vorschlag wäre an 1 von 5 verglichenen Tagen mehr herausgekommen, an 1 weniger\. Insgesamt etwa 1[.,]00.*weniger\.$/);
+  });
+
+  it('counts the days of the period only, and nothing in the mode "show"', () => {
+    expect(comparedNote(page, { compared: [{ day: '2026-05-01', gain: 1 }], currency: 'CHF' }, dates)).toBe('Compared days so far: 0 of 5.');
+    expect(comparedNote(page, { currency: 'CHF' }, dates)).toBeNull();
+  });
+
+  it('stands in the box of the battery by week, month and year, not by day', async () => {
+    const note = 'Compared days so far: 1 of 5.';
+    const { go, said: at } = await shown(SUGGESTING, { more: { compared: [{ day: '2026-06-12', gain: 1 }] } });
+    expect(at('battery')).not.toContain(note);
+    for (const [kind, offset] of [['week', 0], ['month', 0], ['year', 0]]) {
+      await go(kind, offset);
+      expect(at('battery')).toContain(note);
+    }
+    await go('day', -1);
+    expect(at('battery')).not.toContain(note);
   });
 });
 

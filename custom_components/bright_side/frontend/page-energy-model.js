@@ -214,3 +214,21 @@ export const takesLong = (about, today) => Boolean(about) && Number(about.slice(
 /** Whether the battery outlasts what can be seen ahead. */
 export const lasts = (expected, now) =>
   Boolean(expected?.until && !expected.empty_at && isKnown(now?.percent) && now.percent > (now.reserve ?? 0));
+
+/**
+ * What `compared` of an answer says about `dates`: { days, more, less, total,
+ * lacking }. `days` were compared, on `more` of them the suggestion would have
+ * brought more and on `less` less; `lacking` could not be compared.
+ */
+export function comparedOf(dates, compared) {
+  const within = new Set(dates);
+  const found = (compared ?? []).filter((d) => within.has(d.day));
+  const gains = found.map((d) => d.gain).filter(isKnown);
+  return {
+    days: gains.length,
+    more: gains.filter((g) => g > 0).length,
+    less: gains.filter((g) => g < 0).length,
+    total: add(gains) ?? 0,
+    lacking: found.length - gains.length,
+  };
+}

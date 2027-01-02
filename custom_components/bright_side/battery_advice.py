@@ -128,6 +128,50 @@ def _key(battery: Battery, hours: Sequence[Priced]) -> tuple:
     )
 
 
+def priced(
+    wanted: Wanted,
+    battery: Battery | None,
+    coming: Sequence[Coming] | None,
+    usual_days: Sequence[int],
+    now: datetime,
+    zone: tzinfo,
+) -> tuple[Battery, list[Priced], set[str]] | str:
+    """The battery, the hours to come with their prices and where those are from.
+
+    Or what is missing for a suggestion.
+    """
+    if coming is None:
+        return "house"
+    if battery is None:
+        return "battery"
+    if wanted.late:
+        return "late"
+    if any(s.kind is None for s in (wanted.buy, wanted.sell)):
+        return "prices"
+    if not coming or any(hour.sun is None for hour in coming):
+        return "forecast"
+    if min(usual_days) < USUAL_DAYS_NEEDED or any(h.house is None for h in coming):
+        return "usual"
+    hours = []
+    sources: set[str] = set()
+    for hour in coming:
+        clock = hour.start.astimezone(zone).hour
+        running = hour.start <= now
+        buy, bought = _price(
+            wanted.buy, wanted.buy_now, wanted.buy_known, wanted.buy_daily,
+            hour.start, clock, running,
+        )  # fmt: skip
+        sell, sold = _price(
+            wanted.sell, wanted.sell_now, wanted.sell_known, wanted.sell_daily,
+            hour.start, clock, running,
+        )  # fmt: skip
+        if buy is None or sell is None:
+            return "price_history"
+        sources |= {source for source in (bought, sold) if source}
+        hours.append(Priced(hour, buy, sell))
+    return battery, hours, sources
+
+
 def advice(
     wanted: Wanted,
     battery: Battery | None,
@@ -143,35 +187,10 @@ def advice(
     consumption is not set up, and ``usual_days`` how many days the usual
     consumption of today and tomorrow rests on.
     """
-    if coming is None:
-        return _without("house")
-    if battery is None:
-        return _without("battery")
-    if wanted.late:
-        return _without("late")
-    if any(s.kind is None for s in (wanted.buy, wanted.sell)):
-        return _without("prices")
-    if not coming or any(hour.sun is None for hour in coming):
-        return _without("forecast")
-    if min(usual_days) < USUAL_DAYS_NEEDED or any(h.house is None for h in coming):
-        return _without("usual")
-    hours = []
-    sources: set[str] = set()
-    for hour in coming:
-        clock = hour.start.astimezone(zone).hour
-        running = hour.start <= now
-        buy, bought = _price(
-            wanted.buy, wanted.buy_now, wanted.buy_known, wanted.buy_daily,
-            hour.start, clock, running,
-        )  # fmt: skip
-        sell, sold = _price(
-            wanted.sell, wanted.sell_now, wanted.sell_known, wanted.sell_daily,
-            hour.start, clock, running,
-        )  # fmt: skip
-        if buy is None or sell is None:
-            return _without("price_history")
-        sources |= {source for source in (bought, sold) if source}
-        hours.append(Priced(hour, buy, sell))
+    found = priced(wanted, battery, coming, usual_days, now, zone)
+    if isinstance(found, str):
+        return _without(found)
+    battery, hours, sources = found
     prices = _source(sources)
     if memo is None:
         return _said(suggest(battery, hours)) | {"prices": prices}

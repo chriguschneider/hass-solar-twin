@@ -53,6 +53,15 @@ part and every value is null while it is not known**, never 0::
                  with today so far, sums: the same over the days that know it}.
                  A day worked out from hourly means of a sensor for both ways
                  also has rough: true, see ``engine/energy_days.py``
+    compared     only there in the mode *suggest* (ADR-0016): the days of the
+                 period that were looked at: [{day, gain, actual, alone,
+                 suggested}]. gain is money, what following the suggestion of
+                 the day would have brought over leaving the battery alone,
+                 negative for less and 0 for next to no difference. The other
+                 three are {worth, imported, exported}: money with what was left
+                 in the battery, and Wh of the two simulations (``actual`` has
+                 none, see ``period``). A day that could not be compared is
+                 {day, gain: null}.
     paid_off     null without plant_cost: {cost, brought, days, estimated, share,
                  about}, see ``engine/money.py``
 
@@ -66,6 +75,8 @@ part and every value is null while it is not known**, never 0::
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, fields, replace
@@ -76,10 +87,19 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.recorder import get_instance
+from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util
 
-from .battery_advice import PRICE_DAYS, Memo, Wanted, advice, daily_prices
+from .battery_advice import (
+    PRICE_DAYS,
+    Memo,
+    Wanted,
+    advice,
+    daily_prices,
+    priced,
+)
 from .card import loaded_entry
 from .const import (
     BATTERY_SUGGESTS,
@@ -90,11 +110,13 @@ from .const import (
     DOMAIN,
 )
 from .engine.balance import Flow, total, total_flow
+from .engine.compare import Compared, Comparisons, Held, Measured, compare
 from .engine.consumption import PAST_DAYS, Hours, Usual, usual
 from .engine.energy_days import DayEnergy, EnergyDays
 from .engine.history import KEEP, History
 from .engine.money import PaidOff, paid_off
 from .engine.reserve import Battery, Coming, outlook
+from .engine.suggest import SELF, suggest
 from .flows import (
     Hour,
     Question,
@@ -126,6 +148,12 @@ _MONEY = ("cost", "earned", "saved")
 # Of how a day is put together (``engine/balance.py``). Another number here reads
 # the last days anew. 2: what came from the grid is not cut.
 _RULES = 2
+# The suggestion that holds for a day is the first one in this time after
+# midnight.
+_HOLD_FROM, _HOLD_UNTIL = timedelta(minutes=5), timedelta(hours=1)
+# Of the options of house, grid and battery, those that change nothing about what
+# is suggested or compared.
+_BESIDE = (CONF_BATTERY_MODE, CONF_PLANT_COST, CONF_PLANT_SINCE)
 # What is kept of a day as a number of Wh or of money; not the mark.
 _VALUES = tuple(f.name for f in fields(DayEnergy) if f.name != "rough")
 
@@ -162,6 +190,8 @@ class _Snapshot:
     # None while nothing is to be suggested.
     wanted: Wanted | None = None
     memo: Memo | None = None
+    # None while nothing is to be suggested.
+    compared: Comparisons | None = None
 
 
 def _local_day(at: datetime, zone: tzinfo) -> date:
@@ -226,6 +256,41 @@ def _read_days(
     for hour in read_hours(hass, ask):
         days.setdefault(_local_day(hour.start, zone), []).append(hour)
     return {day: _day_energy(hours) for day, hours in days.items()}
+
+
+def _read_compared(
+    hass: HomeAssistant, ask: Question, held: Held
+) -> Compared | None:
+    """A day beside its suggestion; runs in the executor of the recorder.
+
+    ``ask`` begins one hour before the day, for the charge at its start.
+    """
+    first = ask.start + _HOUR
+    hours = read_hours(hass, ask)
+    if not hours or hours[0].start != ask.start:
+        return None
+    day = [hour for hour in hours if hour.start >= first]
+    charges = [
+        None if "percent" in hour.lacking else hour.percent
+        for hour in (hours[0], hours[-1])
+    ]
+    return compare(
+        held,
+        [
+            Measured(
+                start=hour.start,
+                sun=hour.flow.sun,
+                house=hour.flow.house,
+                imported=hour.flow.imported,
+                exported=hour.flow.exported,
+                buy=hour.buy,
+                sell=hour.sell,
+                whole=not (hour.lacking - {"percent"}),
+            )
+            for hour in day
+        ],
+        *charges,
+    )
 
 
 # --- The answer, calculated away from the loop --------------------------------
@@ -452,6 +517,58 @@ def _period(of: _Snapshot, today: dict[str, Any] | None) -> dict[str, Any]:
     return {"first": next(iter(of.days), None), "days": days, "sums": sums}
 
 
+def _suggested(of: _Snapshot, rests_on: str) -> Held | None:
+    """The suggestion of today as it is to be held, None while there is none."""
+    assert of.wanted is not None
+    ahead = _ahead(of)
+    found = priced(
+        of.wanted,
+        _battery(of),
+        None if ahead is None else ahead.coming,
+        []
+        if ahead is None
+        else [u.weekdays + u.recent for u in ahead.usual.values()],
+        of.now,
+        of.zone,
+    )
+    if isinstance(found, str):
+        return None
+    battery, hours, _ = found
+    midnight, next_midnight, _ = of.midnights
+    today = _whole_hours(midnight, next_midnight)
+    # Not when the first hour of the day is over already.
+    begins = hours[0].coming.start.replace(minute=0, second=0, microsecond=0)
+    if begins != today[0] or len(hours) < len(today):
+        return None
+    said = suggest(battery, hours)
+    plan = said.plan if said else ((SELF, 0.0),) * len(hours)
+    return Held(
+        rests_on,
+        battery.capacity,
+        battery.reserve,
+        battery.charging,
+        battery.discharging,
+        tuple(plan[: len(today)]),
+    )
+
+
+def _compared(of: _Snapshot) -> list[dict[str, Any]]:
+    assert of.compared is not None
+    found: list[dict[str, Any]] = []
+    for day in of.compared:
+        if not of.start.isoformat() <= day <= of.end.isoformat():
+            continue
+        if (value := of.compared.day(day)) is None:
+            found.append({"day": day, "gain": None})
+            continue
+        ways = {
+            name: {k: _round(v, 2 if k == "worth" else 0) for k, v in way.items()}
+            for name, way in asdict(value).items()
+        }
+        found.append({"day": day, "gain": value.gain, **ways})
+    return found
+
+
 def _answer(of: _Snapshot) -> dict[str, Any]:
     """Everything that takes a while; no Home Assistant in here."""
     today = _today(of.today)
@@ -473,6 +590,8 @@ def _answer(of: _Snapshot) -> dict[str, Any]:
             of.zone,
             of.memo,
         )
+    if of.compared is not None:
+        answer["compared"] = _compared(of)
     return answer
 
 
@@ -519,6 +638,88 @@ class HouseEnergy:
         self._asking = asyncio.Lock()
         self._paid: tuple[tuple[Any, ...], PaidOff] | None = None
         self._warned = False
+        self._holding = asyncio.Lock()
+
+    @callback
+    def async_start(self) -> None:
+        """Hold the suggestion of every day, shortly after midnight."""
+        self._entry.async_on_unload(
+            async_track_time_change(
+                self._hass,
+                self.async_hold_suggestion,
+                minute=range(0, 60, 5),
+                second=0,
+            )
+        )
+        self._entry.async_on_unload(
+            async_at_started(self._hass, self.async_hold_suggestion)
+        )
+
+    def _rests_on(self) -> str:
+        """The settings a suggestion was made with, as a short string."""
+        options = self._entry.options.get(CONF_ENERGY, {})
+        given = [
+            _RULES,
+            {k: v for k, v in sorted(options.items()) if k not in _BESIDE},
+            sorted(_sensors(self._entry).values()),
+        ]
+        return hashlib.sha256(json.dumps(given).encode()).hexdigest()[:16]
+
+    async def async_hold_suggestion(self, _now: Any = None) -> None:
+        """Hold the suggestion of today, while it is early enough (ADR-0016).
+
+        Called every five minutes and after a start; only the first hour of a day
+        does something. A day without a suggestion by then is not compared.
+        """
+        history = self._entry.runtime_data.history
+        if not (self.suggests and self.sensors.has_battery and history.available):
+            return
+        async with self._holding:
+            now = dt_util.utcnow()
+            today = dt_util.as_local(now).date()
+            since = now - dt_util.start_of_local_day(today).astimezone(UTC)
+            held = history.compared.held(today.isoformat())
+            if since < _HOLD_FROM or held is not None:
+                return
+            if since >= _HOLD_UNTIL:
+                # A start in the middle of the very first day counts for nothing.
+                if history.compared:
+                    await history.async_hold(today, None)
+                return
+            await history.async_hold(today, None)
+            try:
+                snapshot = await self._async_snapshot(now, None, today, today)
+                held = await self._hass.async_add_executor_job(
+                    _suggested, snapshot, self._rests_on()
+                )
+            except Exception as err:
+                self._log_failure(err)
+                return
+            if held is not None:
+                await history.async_hold(today, held)
+
+    async def _async_compare(self, last: date) -> None:
+        """Compare the held days that are over with what happened on them."""
+        history = self._entry.runtime_data.history
+        rests_on = self._rests_on()
+        for name in history.compared.waiting():
+            if (day := date.fromisoformat(name)) > last:
+                continue
+            held = history.compared.held(name)
+            found = None
+            # Older days have no statistics of five minutes that could be trusted.
+            recent = day > last - timedelta(days=RECENT_DAYS)
+            if held is not None and held.rests_on == rests_on and recent:
+                hours = _whole_hours(
+                    dt_util.start_of_local_day(day).astimezone(UTC),
+                    dt_util.start_of_local_day(day + timedelta(days=1)).astimezone(UTC),
+                )
+                found = await history.async_query(
+                    _read_compared,
+                    self._question(hours[0] - _HOUR, hours[-1] + _HOUR),
+                    held,
+                )
+            history.async_compared(day, found)
 
     def _question(self, start: datetime, end: datetime, **more: bool) -> Question:
         config = self._hass.config
@@ -555,6 +756,7 @@ class HouseEnergy:
             await self._async_learn(
                 [last - timedelta(days=n) for n in range(PAST_DAYS)]
             )
+            await self._async_compare(last)
             self._warned = False
         except Exception as err:
             self._log_failure(err)
@@ -739,18 +941,67 @@ class HouseEnergy:
             "missing": [p for p, given in parts.items() if without.intersection(given)],
         }
 
+    async def _async_snapshot(
+        self, now: datetime, hours: list[Hour] | None, start: date, end: date
+    ) -> _Snapshot:
+        """What the hours ahead and a period are calculated from."""
+        hass, sensors = self._hass, self.sensors
+        data = self._entry.runtime_data
+        today = dt_util.as_local(now).date()
+        midnights = tuple(
+            dt_util.start_of_local_day(today + timedelta(days=n)).astimezone(UTC)
+            for n in range(3)
+        )
+        wanted = None
+        if self.suggests and sensors.has_battery:
+            daily = await self._async_daily_prices(today)
+            buy_known, sell_known = (
+                coming_prices(hass, setting, now)
+                for setting in (sensors.buy, sensors.sell)
+            )
+            wanted = Wanted(
+                buy=sensors.buy,
+                sell=sensors.sell,
+                buy_now=price(hass, sensors.buy),
+                sell_now=price(hass, sensors.sell),
+                buy_daily=daily.get("buy", {}),
+                sell_daily=daily.get("sell", {}),
+                late="percent" in late(hass, sensors),
+                buy_known=buy_known,
+                sell_known=sell_known,
+            )
+        return _Snapshot(
+            now=now,
+            zone=dt_util.get_default_time_zone(),
+            midnights=midnights,
+            sensors=sensors,
+            today=hours,
+            past=dict(self._past),
+            sun=self._sun_expected(),
+            percent=percent(hass, sensors.percent),
+            capacity=capacity(hass, sensors.capacity),
+            reserve=reserve(hass, sensors.reserve),
+            days=data.history.energies.copy(),
+            start=start,
+            end=end,
+            wanted=wanted,
+            memo=self._memo,
+            compared=None if wanted is None else data.history.compared.copy(),
+        )
+
     async def async_answer(self, start: date, end: date) -> dict[str, Any]:
         """What ``bright_side/energy`` answers, for a period."""
         hass, sensors = self._hass, self.sensors
-        data = self._entry.runtime_data
         hours = await self._async_today()
         statistics = await self._async_statistics()
 
-        sun = data.coordinator.power_now()
+        sun = self._entry.runtime_data.coordinator.power_now()
+        now = dt_util.utcnow()
+        today = dt_util.as_local(now).date()
+        snapshot = await self._async_snapshot(now, hours, start, end)
         flowing = flow_now(hass, sensors, sun)
-        charge = percent(hass, sensors.percent)
-        usable = capacity(hass, sensors.capacity)
-        lowest = reserve(hass, sensors.reserve)
+        charge, usable = snapshot.percent, snapshot.capacity
+        lowest = snapshot.reserve
         buy, sell = price(hass, sensors.buy), price(hass, sensors.sell)
         asked = {
             "sun": (sensors.any, sun),
@@ -763,48 +1014,12 @@ class HouseEnergy:
             "buy": (sensors.buy.kind, buy),
             "sell": (sensors.sell.kind, sell),
         }
-        now = dt_util.utcnow()
-        today = dt_util.as_local(now).date()
-        midnights = tuple(
-            dt_util.start_of_local_day(today + timedelta(days=n)).astimezone(UTC)
-            for n in range(3)
-        )
         behind = late(hass, sensors)
         buy_known, sell_known = (
             coming_prices(hass, setting, now)
             for setting in (sensors.buy, sensors.sell)
         )
-        wanted = None
-        if self.suggests and sensors.has_battery:
-            daily = await self._async_daily_prices(today)
-            wanted = Wanted(
-                buy=sensors.buy,
-                sell=sensors.sell,
-                buy_now=buy,
-                sell_now=sell,
-                buy_daily=daily.get("buy", {}),
-                sell_daily=daily.get("sell", {}),
-                late="percent" in behind,
-                buy_known=buy_known,
-                sell_known=sell_known,
-            )
-        snapshot = _Snapshot(
-            now=now,
-            zone=dt_util.get_default_time_zone(),
-            midnights=midnights,
-            sensors=sensors,
-            today=hours,
-            past=dict(self._past),
-            sun=self._sun_expected(),
-            percent=charge,
-            capacity=usable,
-            reserve=lowest,
-            days=data.history.energies.copy(),
-            start=start,
-            end=end,
-            wanted=wanted,
-            memo=self._memo,
-        )
+        midnights = snapshot.midnights
         answer = await hass.async_add_executor_job(_answer, snapshot)
         return {
             "set": self._set(),

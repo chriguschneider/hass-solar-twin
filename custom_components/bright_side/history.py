@@ -10,8 +10,9 @@ Older days teach the shade of every panel as well, once (ADR-0004). Only when
 that administrator agrees to it, old weather forecasts are fetched from
 Open-Meteo and the yield is calculated from them.
 
-The same file keeps what house, grid and battery did on every day (ADR-0015);
-``house_energy.py`` reads that.
+The same file keeps what house, grid and battery did on every day (ADR-0015),
+and what the suggestion of a day would have brought (ADR-0016);
+``house_energy.py`` reads both.
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ from .const import (
     SUBENTRY_SURFACE,
 )
 from .coordinator import LIGHT_MODEL
+from .engine.compare import Compared, Comparisons, Held
 from .engine.energy_days import DayEnergy, EnergyDays
 from .engine.forecast import Step, dark, forecast, split
 from .engine.history import KEEP, History, evening_hours, measured_days
@@ -97,6 +99,8 @@ _ENERGY_RESTS_ON = "energy_rests_on"
 # The sensors with which a fetch got through the older days, so that the page
 # does not offer again what their statistics do not have.
 _ENERGY_FETCHED = "energy_fetched"
+# The days of which the suggestion is compared with what happened.
+_COMPARE = "compare"
 
 
 def _store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
@@ -304,6 +308,10 @@ def _energies(stored: Mapping[str, Any]) -> tuple[EnergyDays, int]:
     return EnergyDays.from_dict(stored.get(_ENERGY))
 
 
+def _comparisons(stored: Mapping[str, Any]) -> tuple[Comparisons, int]:
+    return Comparisons.from_dict(stored.get(_COMPARE))
+
+
 class PlantHistory:
     """Keeps the history of one plant on disk and fills it with the energies."""
 
@@ -316,6 +324,7 @@ class PlantHistory:
         self.energies = EnergyDays()
         self.energy_rests_on: Any = None
         self.energy_fetched: Any = None
+        self.compared = Comparisons()
         # Whether anything changed since the start, and whether a write is due.
         self._changed = False
         self._save_due = False
@@ -351,6 +360,10 @@ class PlantHistory:
             self.energies, lost = await self._hass.async_add_executor_job(
                 _energies, stored
             )
+            self.compared, wrong = await self._hass.async_add_executor_job(
+                _comparisons, stored
+            )
+            lost += wrong
             self.energy_rests_on = stored.get(_ENERGY_RESTS_ON)
             self.energy_fetched = stored.get(_ENERGY_FETCHED)
         except Exception:
@@ -404,6 +417,8 @@ class PlantHistory:
             data[_ENERGY_RESTS_ON] = self.energy_rests_on
         if self.energy_fetched is not None:
             data[_ENERGY_FETCHED] = self.energy_fetched
+        if self.compared:
+            data[_COMPARE] = self.compared.as_dict()
         return data
 
     @callback
@@ -423,6 +438,24 @@ class PlantHistory:
         """Remember the sensors, to notice when they are others."""
         if not self._closed and self.energy_rests_on != sensors:
             self.energy_rests_on = sensors
+            self._async_schedule_save()
+
+    async def async_hold(self, day: date, held: Held | None) -> None:
+        """Watch a day for the comparison, with its suggestion once there is one.
+
+        Written at once: it has to be what was said before the day was known, also
+        after a restart.
+        """
+        if not self._closed and self.compared.hold(day.isoformat(), held):
+            self._changed = True
+            await self._async_save_now()
+
+    @callback
+    def async_compared(self, day: date, value: Compared | None) -> None:
+        """Keep what came of a watched day; None when it could not be compared."""
+        if not self._closed:
+            today = dt_util.now().date().isoformat()
+            self.compared.settle(day.isoformat(), value, today)
             self._async_schedule_save()
 
     async def _async_close(self) -> None:

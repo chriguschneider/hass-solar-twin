@@ -7,7 +7,7 @@
 
 import { clockIn, energyUnit, languageOf } from './format.js';
 import { mark } from './icons.js';
-import { adviceNodes, adviceOf } from './page-advice.js';
+import { adviceNodes, adviceOf, comparedNote } from './page-advice.js';
 import { before } from './page-calendar.js';
 import { dateIn } from './page-day.js';
 import {
@@ -615,7 +615,8 @@ export class EnergyTab extends PagedView {
         })),
         series: { full: { name: words('partBattery'), tone: 'battery' } },
       });
-      this.foot('battery', [[words('intoBattery'), this.energyOf(sums.charged)]], set.house ? [] : [rough]);
+      this.foot('battery', [[words('intoBattery'), this.energyOf(sums.charged)]],
+        [comparedNote(this.page, energy, view.days), set.house ? null : rough]);
     }
 
     if (hasPrices(set)) {
