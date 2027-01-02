@@ -6,16 +6,17 @@ export const TILE_EDITOR_TAG = 'bright-side-tile-card-editor';
 
 /**
  * What `show` can be: the tab of the page a tap leads to, the title of the box,
- * what it reads besides the plant, and how high it is in a masonry view.
+ * what it reads besides the plant, how high it is in a masonry view, and the
+ * fewest rows of a section in which its title and its number are still there.
  */
 export const KINDS = {
-  now: { tab: 'energy', title: 'nowTitle', reads: ['energy'], size: 4 },
-  consumption: { tab: 'energy', title: 'consumptionTitle', reads: ['energy'], size: 3 },
-  sources: { tab: 'energy', title: 'shareTitle', reads: ['energy'], size: 3, tile: 'share' },
-  battery: { tab: 'energy', title: 'batteryTitle', reads: ['energy'], size: 3 },
-  facades: { tab: 'weather', title: 'facadesTitle', reads: ['page', 'forecast', 'day'], size: 4 },
-  money: { tab: 'energy', title: 'moneyTitle', reads: ['energy'], size: 3 },
-  day: { tab: 'solar', title: 'dayTitle', reads: ['page', 'day', 'evening'], size: 6 },
+  now: { tab: 'energy', title: 'nowTitle', reads: ['energy'], size: 4, minRows: 3 },
+  consumption: { tab: 'energy', title: 'consumptionTitle', reads: ['energy'], size: 3, minRows: 2 },
+  sources: { tab: 'energy', title: 'shareTitle', reads: ['energy'], size: 3, minRows: 2, tile: 'share' },
+  battery: { tab: 'energy', title: 'batteryTitle', reads: ['energy'], size: 3, minRows: 2 },
+  facades: { tab: 'weather', title: 'facadesTitle', reads: ['page', 'forecast', 'day'], size: 4, minRows: 2 },
+  money: { tab: 'energy', title: 'moneyTitle', reads: ['energy'], size: 3, minRows: 2 },
+  day: { tab: 'solar', title: 'dayTitle', reads: ['page', 'day', 'evening'], size: 6, minRows: 3 },
 };
 
 const LOOKS = ['home-assistant', 'bubble'];

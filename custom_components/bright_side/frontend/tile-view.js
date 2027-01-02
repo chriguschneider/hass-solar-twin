@@ -33,8 +33,9 @@ const NEEDS = {
 };
 
 export const TILE_STYLE_SHEET = `
-  :host { display: block; }
-  ha-card { position: relative; display: block; overflow: hidden; box-sizing: border-box; height: 100%; color: var(--primary-text-color);
+  /* As high as the cell where a section gives rows; as high as the content otherwise. */
+  :host { display: block; height: 100%; }
+  ha-card { position: relative; display: flex; flex-direction: column; overflow: hidden; box-sizing: border-box; height: 100%; color: var(--primary-text-color);
     -webkit-tap-highlight-color: transparent; font-size: 15px; line-height: 1.4;${COLORS} }
 ${FRAME_STYLE}
   ${LOOK}
@@ -49,8 +50,11 @@ ${NOW_STYLE}
 ${TILE_STYLE}
   /* The card is the box. */
   .box { border: 0; border-radius: 0; background: none; overflow-wrap: anywhere; }
-  .body { container-type: inline-size; height: 100%; }
-  .body > div, .body .box { height: 100%; }
+  /* What does not fit into the rows is scrolled to, inside the card. */
+  .body { container-type: inline-size; flex: 1 1 auto; min-height: 0; overflow: hidden auto; }
+  .body > div { height: 100%; }
+  /* Also what holds the link of a title in place while the box is scrolled. */
+  .body .box { position: relative; min-height: 100%; }
   .stale { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 16px;
     background: color-mix(in srgb, var(--bs-notice) 20%, var(--ha-card-background, var(--card-background-color, #fff))); }
   .stale span { flex: 1 1 180px; font-size: 13px; }
@@ -87,17 +91,32 @@ ${TILE_STYLE}
     h2, .tile .top strong { font-size: 13px; font-weight: 600; hyphens: auto; }
     .tile .number, .stat .number, .flow .number { font-size: clamp(14px, 17cqi, 22px); line-height: 1.25; }
     .tile .number small { display: block; }
+    .box { hyphens: auto; }
     .flow .say, .message { font-size: 13px; }
     .failure .button { padding: 4px 10px; }
   }
   /* Two of twelve columns. */
   @container (max-width: 99px) {
     .box, ha-card.bubble .box { padding: 10px 6px; }
-    h2, .tile .top strong { font-size: 12px; }
+    /* The longest title, in one piece where the browser has no hyphens for it. */
+    h2, .tile .top strong { font-size: clamp(10px, 13cqi, 12px); }
     .tile .number, .stat .number, .flow .number { font-size: 13px; }
     .tile .number small, .flow .say, .message p { font-size: 12px; }
   }
 `;
+
+/**
+ * The page keeps a number and its unit on one line. A card can be so narrow
+ * that both do not fit: there they may stand one below the other, which is
+ * better than a break in the middle of either.
+ */
+export function letWrap(node) {
+  if (node.nodeType === 3) {
+    if (node.nodeValue.includes('\u00a0')) node.nodeValue = node.nodeValue.replaceAll('\u00a0', ' ');
+    return;
+  }
+  for (const child of node.childNodes ?? []) letWrap(child);
+}
 
 /** Another place inside Home Assistant, without loading everything anew. */
 function follow(path) {
@@ -302,7 +321,8 @@ export function draw(card, feed, language) {
       box.linked = true;
       linked(page, box, href, KINDS.day, title);
     }
-    return;
+  } else {
+    keep(host, content.key, content.build);
   }
-  keep(host, content.key, content.build);
+  for (const node of host.querySelectorAll?.('.number, .say') ?? []) letWrap(node);
 }

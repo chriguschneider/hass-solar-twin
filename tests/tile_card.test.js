@@ -5,6 +5,7 @@ import { BrightSideTileCardEditor } from '../custom_components/bright_side/front
 import { BrightSideTileCard, loadView, registerTileCard } from '../custom_components/bright_side/frontend/bright-side-tile-card.js';
 import { PLANT_CHANGED } from '../custom_components/bright_side/frontend/changes.js';
 import { KINDS, validateTileConfig } from '../custom_components/bright_side/frontend/tile-config.js';
+import { letWrap } from '../custom_components/bright_side/frontend/tile-view.js';
 import { fakeDom, FakeElement } from './fake_dom.js';
 
 const MINUTE = 60_000;
@@ -110,6 +111,14 @@ describe('the configuration', () => {
     expect(validateTileConfig({ show: 'day', name: null, entry_id: '' })).toEqual({ show: 'day' });
   });
 
+  it('lets a number and its unit stand one below the other where there is no room', () => {
+    const text = (nodeValue) => ({ nodeType: 3, nodeValue });
+    const number = { nodeType: 1, childNodes: [{ nodeType: 1, childNodes: [text('28.0\u00a0kWh')] }, text('CHF\u00a00.03')] };
+    letWrap(number);
+    expect(number.childNodes[0].childNodes[0].nodeValue).toBe('28.0 kWh');
+    expect(number.childNodes[1].nodeValue).toBe('CHF 0.03');
+  });
+
   it('is offered in the picker with a preview, and fits into sections', () => {
     const defined = new Map();
     vi.stubGlobal('customElements', { get: (tag) => defined.get(tag), define: (tag, element) => defined.set(tag, element) });
@@ -123,7 +132,8 @@ describe('the configuration', () => {
       const card = new BrightSideTileCard();
       card.setConfig({ show });
       expect(card.getCardSize()).toBeGreaterThan(0);
-      expect(card.getGridOptions()).toMatchObject({ columns: show === 'day' ? 12 : 6, min_columns: 2 });
+      expect(card.getGridOptions()).toEqual({ columns: show === 'day' ? 12 : 6, min_columns: 3, min_rows: KINDS[show].minRows });
+      expect(KINDS[show].minRows).toBeGreaterThanOrEqual(2);
     }
   });
 });
@@ -234,6 +244,8 @@ describe('the editor', () => {
   it('offers the plant only where there is more than one', async () => {
     const one = await editorFor({ show: 'now' }, [{ entry_id: 'a', title: 'Home' }]);
     expect(one.form('What').schema.map((f) => f.name)).toEqual(['show']);
+    // Nothing to clear: one of them is always in force.
+    expect([...one.form('What').schema, ...one.form('Look').schema].filter((f) => f.required).map((f) => f.name)).toEqual(['show', 'look']);
     const two = await editorFor({ show: 'now' }, [{ entry_id: 'a', title: 'Home' }, { entry_id: 'b', title: 'Barn' }]);
     expect(two.form('What').schema.map((f) => f.name)).toEqual(['show', 'entry_id']);
     expect(two.editor._parts.What.said.textContent).toBe('Now, first plant');

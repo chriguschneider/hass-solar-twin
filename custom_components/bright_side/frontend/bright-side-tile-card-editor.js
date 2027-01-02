@@ -65,7 +65,10 @@ export class BrightSideTileCardEditor extends Base {
       name: { text: {} },
       look: select([{ value: 'home-assistant', label: words('lookHomeAssistant') }, { value: 'bubble', label: words('lookBubble') }]),
     };
-    return fields.filter((name) => name !== 'entry_id' || this.plants.length > 1).map((name) => ({ name, selector: selectors[name] }));
+    // Always one of them is in force, so there is nothing to clear.
+    const required = (name) => name === 'show' || name === 'look';
+    return fields.filter((name) => name !== 'entry_id' || this.plants.length > 1)
+      .map((name) => ({ name, selector: selectors[name], ...(required(name) ? { required: true } : {}) }));
   }
 
   _build() {

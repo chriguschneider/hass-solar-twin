@@ -426,7 +426,7 @@ look: bubble           # optional, as on the card above
 entry_id: ...          # optional, only with more than one plant; the visual editor fills it in
 ```
 
-A card takes the colours of your theme and fits 2 to 12 columns; where there is little room, it leaves the chart out. With the [page](#page-in-the-sidebar) in the sidebar, a tap opens its tab. All cards on a dashboard ask Home Assistant together, once a minute at most, and not while the window is hidden. A card says what to set when a sensor it needs is missing.
+A card takes the colours of your theme and fits 3 to 12 columns; where there is little room, it leaves the chart out. With the [page](#page-in-the-sidebar) in the sidebar, a tap opens its tab. All cards on a dashboard ask Home Assistant together, once a minute at most, and not while the window is hidden. A card says what to set when a sensor it needs is missing.
 
 ### Page in the sidebar
 

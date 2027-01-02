@@ -72,7 +72,8 @@ export class BrightSideTileCard extends Base {
   }
 
   getGridOptions() {
-    return { columns: this._config?.show === 'day' ? 12 : 6, min_columns: 2 };
+    // In fewer than three columns the words of the titles do not fit.
+    return { columns: this._config?.show === 'day' ? 12 : 6, min_columns: 3, min_rows: KINDS[this._config?.show]?.minRows ?? 2 };
   }
 
   /** What is asked for this card, besides the plant. */
